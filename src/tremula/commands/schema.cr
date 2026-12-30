@@ -208,6 +208,9 @@ module Tremula
       define "cluster.drain", path: :forbidden, value: :text, value_optional: true
       define "cluster.upgrade", path: :forbidden
 
+      # Asks gates about what is there already. Nodes use `slot` and `after` among each other.
+      define "gate.check", path: :optional, opts: {"examples" => Kind::Int, "slot" => Kind::Int, "after" => Kind::Text}
+
       # Between cluster nodes
       define "cluster.scatter", path: :forbidden, value: :array, opts: {
         "slots" => Kind::Array, "ids" => Kind::Array, "epoch" => Kind::Int, "primary" => Kind::Bool,

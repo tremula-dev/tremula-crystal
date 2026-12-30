@@ -32,13 +32,13 @@ module Tremula
         value = opts.try(&.["write_id"]?)
         return {request, nil} if opts.nil? || value.nil?
         opts = opts.reject("write_id")
-        {Wire::Request.new(request.op, request.path, request.value, opts.empty? ? nil : opts, request.plan_bytes, request.resolved_segments), from_value(value)}
+        {Wire::Request.new(request.op, request.path, request.value, opts.empty? ? nil : opts, request.plan_bytes, request.resolved_segments).by(request.caller), from_value(value)}
       end
 
       def attach(request : Wire::Request) : Wire::Request
         opts = request.opts.try(&.dup) || Hash(String, Value).new
         opts["write_id"] = to_value
-        Wire::Request.new(request.op, request.path, request.value, opts, request.plan_bytes, request.resolved_segments)
+        Wire::Request.new(request.op, request.path, request.value, opts, request.plan_bytes, request.resolved_segments).by(request.caller)
       end
     end
 
