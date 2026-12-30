@@ -1,0 +1,20 @@
+name: tremula
+version: 0.1.0
+
+authors:
+  - Stephen Belanger <admin@stephenbelanger.com>
+
+crystal: '>= 1.22.0'
+
+license: MIT
+
+dependencies:
+  crystable:
+    github: Qard/crystable
+    version: ~> 1.0
+  concurrent-tls:
+    github: Qard/concurrent-tls
+    version: ~> 1.0
+  pathological:
+    github: Qard/pathological
+    version: ~> 1.0

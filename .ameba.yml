@@ -1,0 +1,30 @@
+# Rules about style that this code deliberately doesn't follow. All others apply.
+
+# Used where the type system can't see that something is there, mostly for values from the wire.
+Lint/NotNil:
+  Enabled: false
+# Dispatching on commands and types takes many branches, which are simple.
+Metrics/CyclomaticComplexity:
+  Enabled: false
+Naming/BlockParameterName:
+  Enabled: false
+# `set_members` and `set_card` are about sets.
+Naming/AccessorMethodName:
+  Enabled: false
+# The options in `Config` are named like in its file.
+Naming/QueryBoolMethods:
+  Enabled: false
+Style/NegatedConditionsInUnless:
+  Enabled: false
+# `any?` is also the name of a type of argument.
+Performance/AnyInsteadOfEmpty:
+  Excluded:
+    - src/tremula/commands/schema.cr
+# Spec helper modules don't hold specs themselves.
+Lint/SpecFilename:
+  Excluded:
+    - spec/cluster_helper.cr
+    - spec/network_helper.cr
+Style/VerboseBlock:
+  Excluded:
+    - spec/**/*.cr

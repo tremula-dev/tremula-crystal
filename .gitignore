@@ -1,0 +1,9 @@
+/bin/
+/lib/
+/.shards/
+/docs/
+/tremula-journal/
+*.dwarf
+.DS_Store
+.env
+/shard.override.yml
