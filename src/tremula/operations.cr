@@ -664,6 +664,11 @@ module Tremula
       call("call", path: path, value: arguments.nil? ? nil : ValueHelpers.coerce(arguments), opts: build_opts(consistency: consistency))
     end
 
+    # Asks the gates whether what is at `path` already would be accepted. Changes nothing.
+    def gate_check(path : String = ".", examples : Int32 = 20) : Hash(String, Value)
+      call("gate.check", path: path, opts: Hash(String, Value){"examples" => examples.to_i64}).as(Hash(String, Value))
+    end
+
     # --- Cluster Admin ---
 
     def cluster_topology : Hash(String, Value)
