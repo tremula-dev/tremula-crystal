@@ -20,6 +20,38 @@ module Tremula
     # `path` may be CBOR text (standard path string) or CBOR bytes (a compiled
     # Pathological Binary IR `"PI"` plan or 6-byte `"PH"` prepared handle).
     struct Request
+      # On whose behalf a request is made. Between nodes, it is passed on as an option that they don't
+      # accept from anybody else.
+      record Caller, name : String? = nil, kind : Kind = Kind::Client do
+        enum Kind : UInt8
+          # Somebody with the token `name`, or without any.
+          Client
+          # The cluster itself, for example to free memory.
+          Internal
+          # The cluster, which makes up for writes that were accepted before.
+          Repair
+        end
+
+        INTERNAL = new(kind: Kind::Internal)
+        REPAIR   = new(kind: Kind::Repair)
+        # The name of the option.
+        OPTION = "caller"
+
+        delegate client?, internal?, repair?, to: @kind
+
+        def to_value : Value
+          [@name, @kind.value.to_i64] of Value
+        end
+
+        def self.from_value(value : Value) : Caller
+          parts = value.as?(Array(Value))
+          name, kind = parts[0], parts[1] if parts && parts.size == 2
+          kind = kind.as?(Int64).try { |number| Kind.from_value?(number) }
+          raise DecodeError.new("Invalid caller") unless kind && name.is_a?(String?)
+          new(name, kind)
+        end
+      end
+
       getter op : String
       getter path : String?
       getter value : Value
@@ -27,6 +59,8 @@ module Tremula
       getter plan_bytes : Bytes?
       getter resolved_segments : Array(Pathological::PathSegment)?
       getter raw_payload : Bytes?
+      # Not part of what is sent, and has to be handed on when a request is replaced by another one.
+      getter caller = Caller.new
 
       def initialize(
         @op : String,
@@ -38,6 +72,14 @@ module Tremula
         @raw_payload : Bytes? = nil,
       )
       end
+
+      def by(caller : Caller) : Request
+        copy = self
+        copy.caller = caller
+        copy
+      end
+
+      protected setter caller
 
       def has_path? : Bool
         !@path.nil? || !@plan_bytes.nil?
