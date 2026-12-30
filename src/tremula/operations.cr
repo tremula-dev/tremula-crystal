@@ -650,6 +650,20 @@ module Tremula
       call("index.query", value: ValueHelpers.coerce(value), opts: opts)
     end
 
+    # --- Objects ---
+
+    # Has an object do something (see `guides/OBJECTS.md` of the server). `path` ends with the name of the
+    # method. Unless `consistency` says something else, this waits until the effects are durable.
+    #
+    # ```
+    # client.call_method("sales.shoes.reserve", {"quantity" => 2_i64})
+    # ```
+    #
+    # Raises `ClientError` with the code `REFUSED` if the method returned an error. Nothing has changed then.
+    def call_method(path : String, arguments = nil, consistency : String? = nil) : Value
+      call("call", path: path, value: arguments.nil? ? nil : ValueHelpers.coerce(arguments), opts: build_opts(consistency: consistency))
+    end
+
     # --- Cluster Admin ---
 
     def cluster_topology : Hash(String, Value)
