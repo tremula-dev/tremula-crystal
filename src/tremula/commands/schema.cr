@@ -60,7 +60,7 @@ module Tremula
       GROWING = Set{
         "set", "merge", "incr", "decr", "incr_float", "toggle", "lease.acquire", "list.push", "set.add",
         "stream.add", "stream.group.create", "stream.group.read", "zset.add", "zset.incr",
-        "bloom.add", "hll.add", "hll.merge", "ts.add", "bit.set", "bit.op",
+        "bloom.add", "hll.add", "hll.merge", "ts.add", "bit.set", "bit.op", "call",
       }
       WRITES = GROWING + Set{
         "batch", "flush", "del", "expire", "persist", "touch", "lease.renew", "lease.release", "list.pop",
@@ -113,6 +113,9 @@ module Tremula
       data "touch"
       data "pttl"
       define "batch", path: :optional, value: :array, opts: {"guards" => Kind::Array}
+
+      # Objects with behaviour. The last part of the path is the method.
+      define "call", value: :map, value_optional: true
 
       # Leases
       data "lease.acquire", :text, opts: {"ttl_ms" => Kind::Int}, required: ["ttl_ms"]
@@ -286,7 +289,7 @@ module Tremula
       end
 
       def self.takes_common_opts?(name : String, op : Op) : ::Bool
-        op.batchable || name.in?("batch", "children", "flush", "index.query")
+        op.batchable || name.in?("batch", "call", "children", "flush", "index.query")
       end
 
       def self.writes?(request : Wire::Request) : ::Bool
