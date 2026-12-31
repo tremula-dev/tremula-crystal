@@ -4,13 +4,16 @@ require "./connection_operations"
 module Tremula
   # Somebody who uses the application, so that a client can do something on their behalf.
   private struct Identity
-    # Raises without an identity, which would make this the application itself.
-    def initialize(@value : Value)
-      raise ArgumentError.new("An identity can't be nil. Without one, a request is from the application itself") if @value.nil?
+    @value : Value
+
+    # Raises without an identity, which would make this the application itself. Changing `value` later has no effect.
+    def initialize(value : Value)
+      raise ArgumentError.new("An identity can't be nil. Without one, a request is from the application itself") if value.nil?
+      @value = ValueHelpers.copy(value)
     end
 
     def on(request : Wire::Request) : Wire::Request
-      request.with_identity(@value)
+      request.with_identity(@value, replace: true)
     end
 
     def on(requests : Array(Wire::Request)) : Array(Wire::Request)
@@ -19,7 +22,8 @@ module Tremula
   end
 
   # What `Client#with_identity` returns: the same connection, but all requests have the identity. It isn't a
-  # `Client`, so that nothing can be used by mistake that wouldn't add that.
+  # `Client`, so that nothing can be used by mistake that wouldn't add that. If a single request has the option
+  # `identity`, too, that of the view counts.
   class IdentifiedClient
     include Operations
     include ConnectionOperations

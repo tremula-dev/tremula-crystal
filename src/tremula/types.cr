@@ -39,6 +39,28 @@ module Tremula
       result
     end
 
+    # A copy that shares nothing with `value` that can be changed.
+    def self.copy(value : Value) : Value
+      case value
+      when Array(Value)
+        list = Array(Value).new(value.size)
+        value.each { |item| list << copy(item) }
+        list
+      when Hash(String, Value)
+        map = Hash(String, Value).new(initial_capacity: value.size)
+        value.each { |key, item| map[key] = copy(item) }
+        map
+      when Set(Value)
+        set = Set(Value).new(initial_capacity: value.size)
+        value.each { |item| set << copy(item) }
+        set
+      when Bytes
+        value.dup
+      else
+        value
+      end
+    end
+
     private def self.coerce_fallback(value) : Value
       raise ArgumentError.new("Unsupported Tremula value type: #{value.class}")
     end

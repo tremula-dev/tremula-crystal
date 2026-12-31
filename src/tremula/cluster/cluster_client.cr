@@ -18,6 +18,9 @@ module Tremula
   # Requests that fail because of the state of the cluster are repeated on another node.
   # Writes go on until they are done, and are never applied twice. If a reply takes long, the
   # client asks other nodes whether the one it is waiting for has been replaced.
+  #
+  # What changes the plugins is not a write in this sense. `plugin_roll_back` is never repeated once it may have been
+  # sent, because doing it twice leads back. In a `pipeline`, that goes for everything that changes them.
   class ClusterClient
     include Operations
 
@@ -207,7 +210,7 @@ module Tremula
       end
       ensure_watcher
       begin
-        yield @peers.get(node)
+        yield connection_to(node)
       rescue ex : IO::Error
         record_failure(node.id)
         raise ex
@@ -219,6 +222,12 @@ module Tremula
         end
         @in_flight.sub(1, :relaxed)
       end
+    end
+
+    private def connection_to(node : Cluster::NodeInfo) : Client
+      @peers.get(node)
+    rescue ex : IO::Error
+      raise ex.is_a?(Client::NotSentError) ? ex : Client::NotSentError.new(ex.message, cause: ex)
     end
 
     @[AlwaysInline]
@@ -321,7 +330,9 @@ module Tremula
 
     def call(request : Wire::Request) : Value
       return write(request) if Commands::Schema.writes?(request)
+      once = swaps_plugins?(request)
       attempts = 0
+      sent = false
       loop do
         attempts += 1
         begin
@@ -329,12 +340,29 @@ module Tremula
           slot = slot_of(request, snap.router)
           return send_to(target(snap, request, slot, false), &.call(request))
         rescue ex : ClientError
-          raise ex unless ex.code == "TRYAGAIN" && attempts < ATTEMPTS
+          raise ex unless ex.code == "TRYAGAIN" && attempts < ATTEMPTS && !once
+          sent = true
         rescue ex : IO::Error
-          raise ex if attempts >= ATTEMPTS
+          sent ||= !ex.is_a?(Client::NotSentError)
+          raise in_doubt(ex, sent) if attempts >= ATTEMPTS || (once && sent) || @closed.get(:relaxed)
         end
         try_elsewhere(attempts)
       end
+    end
+
+    # Whether doing it twice isn't the same as doing it once.
+    private def swaps_plugins?(request : Wire::Request) : Bool
+      request.op == "plugin.attach" && !!request.opts.try(&.["former"]?)
+    end
+
+    # One of several that change the plugins can undo another one, so they can't be repeated after it.
+    private def changes_plugins?(request : Wire::Request) : Bool
+      request.op.in?("plugin.attach", "plugin.detach", "plugin.prune")
+    end
+
+    # A request wasn't sent only if none of the attempts sent it.
+    private def in_doubt(ex : IO::Error, sent : Bool) : IO::Error
+      sent && ex.is_a?(Client::NotSentError) ? IO::Error.new(ex.message, cause: ex) : ex
     end
 
     private def write(request : Wire::Request) : Value
@@ -352,10 +380,14 @@ module Tremula
     end
 
     # Sends the requests to the right nodes at the same time, and returns the results in
-    # order. Requests for the same slot are carried out in order.
+    # order. Requests for the same slot are carried out in order, and so are all about plugins.
+    #
+    # Each request is judged by its own reply. If some of them fail, the others are carried out nevertheless, and then
+    # the first error is raised. If it isn't known whether a request has changed the plugins, that is raised without
+    # repeating anything.
     def pipeline(requests : Array(Wire::Request)) : Array(Value)
-      results = Array(Value).new(requests.size, nil)
-      return results if requests.empty?
+      progress = Progress.new(requests.size)
+      return progress.results if requests.empty?
       snap = @snapshot.get(:acquire)
       slots = Array(Int32?).new(requests.size) { |i| slot_of(requests.unsafe_fetch(i), snap.router) }
       remaining = (0...requests.size).to_a
@@ -363,56 +395,63 @@ module Tremula
         repeat_until_done do
           cur = @snapshot.get(:acquire)
           cur_slots = cur.router.same?(snap.router) ? slots : Array(Int32?).new(requests.size) { |i| slot_of(requests.unsafe_fetch(i), cur.router) }
-          remaining, error = run_groups(cur, identified, cur_slots, remaining, results)
-          raise error if error
+          remaining, error = run_groups(cur, identified, cur_slots, remaining, progress)
+          break if progress.failure
+          raise(error.is_a?(IO::Error) ? in_doubt(error, progress.sent?) : error) if error
         end
       end
-      results
+      progress.finish
+    end
+
+    # What has become of the requests of a pipeline so far.
+    private class Progress
+      getter results : Array(Value)
+      # Final errors, by the indices of the requests.
+      getter errors = Hash(Int32, Exception).new
+      # Why the others don't matter any more.
+      property failure : Exception?
+      # Whether something may have reached a node.
+      property? sent = false
+
+      def initialize(size : Int32)
+        @results = Array(Value).new(size, nil)
+      end
+
+      # Raises the first error, if any.
+      def finish : Array(Value)
+        @failure.try { |failure| raise failure }
+        @errors.min_by? { |index, _| index }.try { |_, error| raise error }
+        @results
+      end
     end
 
     # Runs the requests with the given indices. Returns those that have to be repeated, with
-    # the reason.
+    # the reason. Each is judged by its own reply.
     private def run_groups(
       snap : TopologySnapshot,
       requests : Array(Wire::Request),
       slots : Array(Int32?),
       indices : Array(Int32),
-      results : Array(Value),
+      progress : Progress,
     ) : {Array(Int32), Exception?}
       groups = by_target(snap, requests, slots, indices)
       failed = Array(Int32).new
       temporary : Exception? = nil
-      final : Exception? = nil
 
       if groups.size == 1
         # Single-node fast path: avoid spawning a fiber and allocating a Channel.
         single_node, single_group = groups.first
         batch = Array(Wire::Request).new(single_group.size) { |k| requests.unsafe_fetch(single_group.unsafe_fetch(k)) }
-        result = run_group(single_node, batch)
-        if result.is_a?(Array(Value))
-          single_group.each_with_index { |index, i| results[index] = result[i] }
-        elsif temporary?(result)
-          temporary = result
-          failed.concat(single_group)
-        else
-          final = result
-        end
+        temporary = record_outcomes(single_group, requests, run_group(single_node, batch), progress, failed)
       else
-        done = Channel({Array(Int32), Array(Value) | Exception}).new(groups.size)
+        done = Channel({Array(Int32), Array(Value | Exception) | Exception}).new(groups.size)
         groups.each do |node, group|
           batch = Array(Wire::Request).new(group.size) { |k| requests.unsafe_fetch(group.unsafe_fetch(k)) }
           spawn_group(node, group, batch, done)
         end
         groups.size.times do
-          group, result = done.receive
-          if result.is_a?(Array(Value))
-            group.each_with_index { |index, i| results[index] = result[i] }
-          elsif temporary?(result)
-            temporary = result
-            failed.concat(group)
-          else
-            final = result
-          end
+          group, outcome = done.receive
+          temporary = record_outcomes(group, requests, outcome, progress, failed) || temporary
         end
       end
 
@@ -424,8 +463,43 @@ module Tremula
           end
         end
       end
-      raise final if final
       {failed.sort!, temporary}
+    end
+
+    # Adds the requests that have to be repeated to `failed`, and returns why.
+    private def record_outcomes(
+      group : Array(Int32),
+      requests : Array(Wire::Request),
+      outcome : Array(Value | Exception) | Exception,
+      progress : Progress,
+      failed : Array(Int32),
+    ) : Exception?
+      if outcome.is_a?(Exception)
+        unless outcome.is_a?(Client::NotSentError)
+          # A request can't be encoded, for example.
+          progress.failure ||= outcome
+          return
+        end
+        failed.concat(group)
+        return outcome
+      end
+      temporary : Exception? = nil
+      group.each_with_index do |index, i|
+        result = outcome.unsafe_fetch(i)
+        progress.sent = true unless result.is_a?(Client::NotSentError)
+        if !result.is_a?(Exception)
+          progress.results[index] = result
+        elsif temporary?(result) && (result.is_a?(Client::NotSentError) || !changes_plugins?(requests.unsafe_fetch(index)))
+          failed << index
+          temporary = result
+        elsif result.is_a?(ClientError)
+          progress.errors[index] = result
+        else
+          # It isn't known whether the plugins have changed.
+          progress.failure ||= result
+        end
+      end
+      temporary
     end
 
     # Everything for the same slot has to go the same way to stay in order.
@@ -442,10 +516,14 @@ module Tremula
         end
       end
       targets = Hash(Int32?, Cluster::NodeInfo).new
+      # All that is about plugins depends on what comes before, and only one connection keeps the order.
+      plugins : Cluster::NodeInfo? = nil
       groups = Hash(Cluster::NodeInfo, Array(Int32)).new
       indices.each do |i|
         slot = slots.unsafe_fetch(i)
-        node = if written.includes?(slot)
+        node = if requests.unsafe_fetch(i).op.starts_with?("plugin.")
+                 plugins ||= target(snap, requests.unsafe_fetch(i), nil, false)
+               elsif written.includes?(slot)
                  targets[slot] ||= target(snap, requests.unsafe_fetch(i), slot, true)
                else
                  target(snap, requests.unsafe_fetch(i), slot, false)
@@ -459,13 +537,18 @@ module Tremula
       node : Cluster::NodeInfo,
       group : Array(Int32),
       batch : Array(Wire::Request),
-      done : Channel({Array(Int32), Array(Value) | Exception}),
+      done : Channel({Array(Int32), Array(Value | Exception) | Exception}),
     ) : Nil
       spawn { done.send({group, run_group(node, batch)}) }
     end
 
-    private def run_group(node : Cluster::NodeInfo, requests : Array(Wire::Request)) : Array(Value) | Exception
-      send_to(node, &.pipeline(requests))
+    private def run_group(node : Cluster::NodeInfo, requests : Array(Wire::Request)) : Array(Value | Exception) | Exception
+      send_to(node) do |client|
+        outcomes = client.pipeline_outcomes(requests)
+        # The node may be gone.
+        record_failure(node.id) if outcomes.any?(IO::Error)
+        outcomes
+      end
     rescue ex
       ex
     end
@@ -478,13 +561,17 @@ module Tremula
     private def repeat_until_done(& : ->) : Nil
       deadline = @write_timeout.try { |span| Cluster.clock + span.total_milliseconds.to_i64 }
       attempts = 0
+      sent = false
       loop do
         attempts += 1
         begin
           yield
           return
         rescue ex : ClientError | IO::Error
-          raise ex if !temporary?(ex) || @closed.get(:relaxed) || (deadline && Cluster.clock > deadline)
+          sent ||= !ex.is_a?(Client::NotSentError)
+          if !temporary?(ex) || @closed.get(:relaxed) || (deadline && Cluster.clock > deadline)
+            raise ex.is_a?(IO::Error) ? in_doubt(ex, sent) : ex
+          end
         end
         try_elsewhere(attempts)
       end
@@ -540,6 +627,7 @@ module Tremula
       end
     end
 
+    # Ends all requests that are going on with an error. None opens a connection again.
     def close : Nil
       @closed.set(true, :release)
       @peers.close_all
