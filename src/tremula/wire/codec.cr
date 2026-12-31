@@ -30,6 +30,8 @@ module Tremula
           Internal
           # The cluster, which makes up for writes that were accepted before.
           Repair
+          # Somebody with the token `name` that has admin permission for everything.
+          Admin
         end
 
         INTERNAL = new(kind: Kind::Internal)
@@ -37,7 +39,12 @@ module Tremula
         # The name of the option.
         OPTION = "caller"
 
-        delegate client?, internal?, repair?, to: @kind
+        delegate client?, internal?, repair?, admin?, to: @kind
+
+        # Whether somebody wants it, and not the cluster itself.
+        def outside? : Bool
+          client? || admin?
+        end
 
         def to_value : Value
           [@name, @kind.value.to_i64] of Value
