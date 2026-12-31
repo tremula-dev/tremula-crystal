@@ -24,6 +24,10 @@ module Tremula
     getter ack : Value
     getter events : Channel(Value)
     getter? lagged : Bool = false
+    # Whether the server was asked to end it and hasn't answered yet. Until then, its id is taken.
+    #
+    # :nodoc:
+    property? leaving : Bool = false
 
     def initialize(@id : UInt16, @path : String, @events : Channel(Value))
     end
@@ -88,6 +92,16 @@ module Tremula
     class NotSentError < IO::Error
     end
 
+    # Raised if a request can't be encoded, after `sent` others were sent.
+    private class EncodeError < ::Exception
+      getter sent : Int32
+      getter reason : ::Exception
+
+      def initialize(@sent : Int32, @reason : ::Exception)
+        super(@reason.message)
+      end
+    end
+
     # Longest run of ids a single pipeline batch takes, so that long pipelines leave
     # ids for everything else sharing the connection.
     MAX_PIPELINE_BATCH = 16_384
@@ -109,6 +123,14 @@ module Tremula
 
       def covers?(id : UInt16) : Bool
         0 <= id.to_i32 - @base_id < @count
+      end
+
+      # Only the first `count` requests were sent. Returns true if all replies to these are there.
+      def shorten(count : Int32) : Bool
+        @remaining -= @count - count
+        @count = count
+        @done.send(nil) if @remaining == 0
+        @remaining == 0
       end
 
       # Stores the frame for an id it `covers?`. Returns true once all have arrived.
@@ -201,7 +223,7 @@ module Tremula
         unwrap_frame(frame)
       rescue ex
         @state_mutex.synchronize { @pending.delete(id) }
-        raise ex
+        raise ex.is_a?(EncodeError) ? ex.reason : ex
       ensure
         if reusable && !ch.closed?
           @state_mutex.synchronize { @channel_pool << ch if @channel_pool.size < 64 }
@@ -214,21 +236,59 @@ module Tremula
       raise closed_error if @closed
       request = Wire::Request.new(op: op, path: path, value: value, opts: opts)
       write_requests(Wire::CONNECTION_ID, Wire::FrameFlags::NoReply, &.call(request))
+    rescue ex : EncodeError
+      raise ex.reason
     end
 
     # Send requests pipelined on the same connection and collect responses in order.
+    #
+    # Raises the first error. The requests after that one were sent all the same, unless there are more than
+    # `MAX_PIPELINE_BATCH`, or one of them can't be encoded. The connection can still be used then.
     def pipeline(requests : Array(Wire::Request)) : Array(Value)
       results = Array(Value).new(requests.size)
       offset = 0
       while offset < requests.size
         count = Math.min(MAX_PIPELINE_BATCH, requests.size - offset)
-        pipeline_batch(requests, offset, count) { |frame| results << unwrap_frame(frame) }
+        begin
+          pipeline_batch(requests, offset, count) { |frame| results << unwrap_frame(frame || raise closed_error) }
+        rescue ex : NotSentError
+          # This is about all of them.
+          raise offset == 0 ? ex : closed_error
+        end
         offset += count
       end
       results
     end
 
-    private def pipeline_batch(requests : Array(Wire::Request), offset : Int32, count : Int32, & : Wire::Frame ->) : Nil
+    # Like `pipeline`, but returns the errors in the places of the results. One that isn't a `ClientError` means that
+    # there was no reply: a `NotSentError` if the request can't have had any effect, and otherwise an `IO::Error`.
+    # Only raises if a request can't be encoded.
+    #
+    # :nodoc:
+    def pipeline_outcomes(requests : Array(Wire::Request)) : Array(Value | Exception)
+      outcomes = Array(Value | Exception).new(requests.size)
+      offset = 0
+      while offset < requests.size
+        count = Math.min(MAX_PIPELINE_BATCH, requests.size - offset)
+        begin
+          pipeline_batch(requests, offset, count) { |frame| outcomes << outcome_of(frame) }
+        rescue ex : NotSentError
+          (requests.size - offset).times { outcomes << ex }
+          break
+        end
+        offset += count
+      end
+      outcomes
+    end
+
+    private def outcome_of(frame : Wire::Frame?) : Value | Exception
+      return closed_error if frame.nil?
+      return Wire::Codec.decode_error(frame.payload) if frame.type.error?
+      Wire::Codec.decode_value(frame.payload)
+    end
+
+    # Yields the reply to each, or nil if there was none before the connection ended.
+    private def pipeline_batch(requests : Array(Wire::Request), offset : Int32, count : Int32, & : Wire::Frame? ->) : Nil
       batch : PipelineBatch? = nil
       id = register(count) { |base_id| @batches << (batch = PipelineBatch.new(base_id, count)) }
       batch = batch.not_nil!
@@ -236,14 +296,16 @@ module Tremula
         write_requests(id, Wire::FrameFlags::None) do |write|
           count.times { |i| write.call(requests.unsafe_fetch(offset + i)) }
         end
-      rescue ex
-        # Replies to the requests already sent would be taken for replies to later
-        # ones that get the same ids.
-        shut_down("Pipeline was interrupted: #{ex.message}")
-        raise ex
+      rescue IO::Error
+        # There may be replies to those before.
+      rescue ex : EncodeError
+        # Nobody may get the ids of those that were sent until the replies are there.
+        @state_mutex.synchronize { @batches.delete(batch) if ex.sent == 0 || (@batches.includes?(batch) && batch.shorten(ex.sent)) }
+        batch.done.receive? if ex.sent > 0
+        raise ex.reason
       end
-      await(batch.done)
-      batch.frames.each { |frame| yield frame.not_nil! }
+      batch.done.receive?
+      batch.frames.each { |frame| yield frame }
     end
 
     # --- Live Push Subscriptions ---
@@ -268,19 +330,24 @@ module Tremula
           @pending.delete(id)
           @subscriptions.delete(id)
         end
-        raise ex
+        raise ex.is_a?(EncodeError) ? ex.reason : ex
       end
       sub
     end
 
     # Returns false if the subscription had already ended.
     def unsubscribe(sub : ClientSubscription) : Bool
-      # Once it has ended, its id may belong to another subscription.
-      return false unless @state_mutex.synchronize { @subscriptions[sub.id]? == sub }
+      # Once it has ended, its id may belong to another subscription. That goes for a second request about the same one, too.
+      return false unless @state_mutex.synchronize { @subscriptions[sub.id]?.same?(sub) && !sub.leaving? && (sub.leaving = true) }
 
-      was_active = call("unsubscribe", value: sub.id.to_i64).as(Bool)
+      begin
+        was_active = call("unsubscribe", value: sub.id.to_i64).as(Bool)
+      rescue ex
+        @state_mutex.synchronize { sub.leaving = false }
+        raise ex
+      end
       # The server sends nothing for this id after that reply, so it can be reused.
-      @state_mutex.synchronize { @subscriptions.delete(sub.id) if @subscriptions[sub.id]? == sub }
+      @state_mutex.synchronize { @subscriptions.delete(sub.id) }
       sub.events.close
       was_active
     end
@@ -334,17 +401,28 @@ module Tremula
 
     # Yields a writer that coalesces each request frame into `@encode_buf` with ids
     # counting up from `id` (or fixed at 0), writing in large chunks and flushing once.
+    # What is written always ends with a whole frame, or the connection is closed. Raises an `EncodeError` if
+    # a request can't be encoded, and an `IO::Error` if the connection has ended.
     private def write_requests(id : UInt16, flags : Wire::FrameFlags, & : Proc(Wire::Request, Nil) ->) : Nil
       @write_mutex.synchronize do
         @encode_buf.clear
         next_id = id
+        encoded = sent = 0
         yield ->(request : Wire::Request) do
-          Wire::Frame.append(@encode_buf, Wire::FrameType::Request, next_id, flags) do |io|
-            Wire::Codec.encode_request(request, io)
+          begin
+            Wire::Frame.append(@encode_buf, Wire::FrameType::Request, next_id, flags) do |io|
+              Wire::Codec.encode_request(request, io)
+            end
+          rescue ex
+            @encode_buf.clear
+            @socket.flush if sent > 0
+            raise EncodeError.new(sent, ex)
           end
+          encoded += 1
           if @encode_buf.pos >= 16_384
             @socket.write(@encode_buf.to_slice[0, @encode_buf.pos])
             @encode_buf.clear
+            sent = encoded
           end
           next_id &+= 1 unless next_id == Wire::CONNECTION_ID
           nil
@@ -354,11 +432,13 @@ module Tremula
           @encode_buf.clear
         end
         @socket.flush
-      rescue ex : IO::Error
-        @encode_buf.clear
-        # A frame may be half-written, so nothing valid can follow it.
-        shut_down(ex.message || "Write failed")
+      rescue ex : EncodeError
         raise ex
+      rescue ex
+        @encode_buf.clear
+        # A frame may be half-written, so nothing valid can follow it. TLS has errors of its own for that.
+        shut_down(ex.message || "Write failed")
+        raise ex.is_a?(IO::Error) ? ex : IO::Error.new(ex.message || "Write failed", cause: ex)
       end
     end
 
@@ -432,7 +512,9 @@ module Tremula
 
     private def deliver_push(frame : Wire::Frame) : Nil
       sub = @state_mutex.synchronize do
-        frame.flags.end_of_stream? ? @subscriptions.delete(frame.id) : @subscriptions[frame.id]?
+        found = @subscriptions[frame.id]?
+        @subscriptions.delete(frame.id) if found && frame.flags.end_of_stream? && !found.leaving?
+        found
       end
       return unless sub
 

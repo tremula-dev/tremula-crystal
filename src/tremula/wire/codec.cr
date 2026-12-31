@@ -126,10 +126,10 @@ module Tremula
       end
 
       # The same on behalf of a user of the application. Raises if there is no identity: without one, the
-      # application could do everything.
-      def with_identity(identity : Value) : Request
+      # application could do everything. If the request has one already, that is an error, or replaced with `replace`.
+      def with_identity(identity : Value, replace : Bool = false) : Request
         raise ArgumentError.new("An identity can't be nil. Without one, a request is from the application itself") if identity.nil?
-        raise ArgumentError.new("The request has an identity already") if @opts.try(&.has_key?(IDENTITY))
+        raise ArgumentError.new("The request has an identity already") if !replace && @opts.try(&.has_key?(IDENTITY))
         opts = @opts.try(&.dup) || Hash(String, Value).new
         opts[IDENTITY] = identity
         Request.new(@op, @path, @value, opts, @plan_bytes, @resolved_segments).by(caller)

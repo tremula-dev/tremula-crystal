@@ -677,7 +677,8 @@ module Tremula
     end
 
     # Attaches a component to the objects at `pattern`, or replaces the one with the same pattern and name. `component`
-    # and `settings` are hashes from `plugin_put`. Without `component`, everything that isn't given stays as it is.
+    # and `settings` are hashes from `plugin_put`. Everything that isn't given stays as it is, also with a new `component`:
+    # its settings, whether it only reports, and its limits. An empty text for `settings` removes them.
     #
     # Returns once all nodes use it. If it validates changes, everything that is there already is checked first. If any
     # of that is refused, this raises `ClientError` with the code `INVALIDDATA` and changes nothing, unless `force` is
@@ -693,13 +694,17 @@ module Tremula
       call("plugin.attach", opts: opts).as(Hash(String, Value))
     end
 
-    # Goes back to the version of a plugin that was there before.
+    # Goes back to the version of a plugin that was there before. Doing it twice leads back again, so this is never
+    # repeated by itself once it may have been sent. If it raises something else than an answer of the server, or
+    # `TRYAGAIN`, look at `plugin_list` first.
     def plugin_roll_back(pattern : String, name : String, force : Bool = false) : Hash(String, Value)
       opts = Hash(String, Value){"pattern" => pattern, "name" => name, "former" => true}
       opts["force"] = true if force
       call("plugin.attach", opts: opts).as(Hash(String, Value))
     end
 
+    # Removes a plugin. If the connection was lost, and this is repeated, it raises `ClientError` with the code `BADPLUGIN`
+    # if the first attempt has worked: there is no such plugin any more then.
     def plugin_detach(pattern : String, name : String) : Hash(String, Value)
       call("plugin.detach", opts: Hash(String, Value){"pattern" => pattern, "name" => name}).as(Hash(String, Value))
     end

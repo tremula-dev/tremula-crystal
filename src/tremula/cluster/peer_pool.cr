@@ -31,6 +31,7 @@ module Tremula
 
       @peers = Atomic(Hash(String, Peer)).new(Hash(String, Peer).new)
       @mutex = Sync::Mutex.new
+      @closed = Atomic(Bool).new(false)
 
       # `secret` is what nodes of a cluster authenticate with. Other clients don't need it.
       def initialize(@secret : String? = nil, @tls : Bool | OpenSSL::SSL::Context::Client = false)
@@ -49,22 +50,12 @@ module Tremula
             return client unless client.closed?
           end
         else
-          peer = @mutex.synchronize do
-            cur = @peers.get(:relaxed)
-            if existing = cur[node.id]?
-              existing
-            else
-              created = Peer.new
-              next_map = cur.dup
-              next_map[node.id] = created
-              @peers.set(next_map, :release)
-              created
-            end
-          end
+          peer = peer_for(node.id)
         end
         attempt = peer.mutex.synchronize do
           client = peer.client
           return client if client && !client.closed?
+          raise closed_error if @closed.get(:acquire)
           peer.attempt ||= start_attempt(peer, node)
         end
         attempt.done.receive?
@@ -103,10 +94,16 @@ module Tremula
       # nobody waits for events that can't arrive.
       def follow(node : NodeInfo) : Client
         client = connect(node)
-        peer = peer_for(node.id)
-        peer.mutex.synchronize do
-          peer.followers.reject!(&.closed?)
-          peer.followers << client
+        begin
+          peer = peer_for(node.id)
+          peer.mutex.synchronize do
+            raise closed_error if @closed.get(:acquire)
+            peer.followers.reject!(&.closed?)
+            peer.followers << client
+          end
+        rescue ex
+          client.close
+          raise ex
         end
         client
       end
@@ -132,6 +129,7 @@ module Tremula
           return existing
         end
         @mutex.synchronize do
+          raise closed_error if @closed.get(:acquire)
           cur = @peers.get(:relaxed)
           if existing = cur[id]?
             existing
@@ -145,8 +143,13 @@ module Tremula
         end
       end
 
+      private def closed_error : IO::Error
+        Client::NotSentError.new("Client is closed")
+      end
+
       # Opens a connection that the caller must close.
       def connect(node : NodeInfo, timeout : Time::Span = CONNECT_TIMEOUT) : Client
+        raise closed_error if @closed.get(:acquire)
         secret, tls = @mutex.synchronize { {@secret, @tls} }
         client = Client.new(node.host, node.port, tls: tls, connect_timeout: timeout, tls_name: node.tls_name)
         begin
@@ -176,7 +179,10 @@ module Tremula
         end
       end
 
+      # Closes all connections. Nothing opens one again.
       def close_all : Nil
+        # Nobody can add a node once this is so, so none is missed.
+        @mutex.synchronize { @closed.set(true, :release) }
         keep_only(Array(String).new)
       end
     end

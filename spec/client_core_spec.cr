@@ -96,7 +96,30 @@ describe "Tremula client & shared core shard" do
       # Only this view has it.
       client.exists?("a")
       seen.receive.opts.should be_nil
-      expect_raises(ArgumentError, "has an identity already") { ada.call("get", "a", opts: Hash(String, Tremula::Value){"identity" => 1_i64}) }
+
+      # It counts, whatever a request says, also if that is null.
+      {1_i64, nil}.each do |other|
+        opts = Hash(String, Tremula::Value){"identity" => other}
+        request = Tremula::Wire::Request.new("get", "a", opts: opts)
+        ada.call("get", "a", opts: opts)
+        ada.call(request)
+        ada.pipeline([request])
+        ada.send_no_reply("get", "a", opts: opts)
+        ada.subscribe(request)
+        5.times { seen.receive.opts.should eq({"identity" => {"user" => 17_i64}}) }
+        opts.should eq({"identity" => other})
+      end
+      expect_raises(ArgumentError, "has an identity already") { Tremula::Wire::Request.new("get", "a").with_identity("a").with_identity("b") }
+
+      # Changing the object later doesn't make it somebody else.
+      roles = ["reader"] of Tremula::Value
+      identity = Hash(String, Tremula::Value){"user" => 17_i64, "roles" => roles, "key" => Bytes[1]}
+      view = client.with_identity(identity)
+      roles << "admin"
+      identity["user"] = 1_i64
+      identity["key"].as(Bytes)[0] = 2
+      view.exists?("a")
+      seen.receive.opts.should eq({"identity" => {"user" => 17_i64, "roles" => ["reader"], "key" => Bytes[1]}})
       client.close
     end
   end
