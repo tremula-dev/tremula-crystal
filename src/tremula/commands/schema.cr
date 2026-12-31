@@ -281,6 +281,9 @@ module Tremula
             end
           end
           batch_ops(request).each do |nested|
+            if nested.opts.try(&.has_key?(Wire::Request::IDENTITY))
+              raise bad_request("#{Wire::Request::IDENTITY} applies to a batch as a whole, not to its operations")
+            end
             validate!(nested)
             BATCH_ONLY_COMMON_OPTS.each do |key|
               next unless nested.opts.try(&.has_key?(key))

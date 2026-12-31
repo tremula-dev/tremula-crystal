@@ -90,6 +90,16 @@ session.views # => 1
 client.close
 ```
 
+On behalf of somebody who uses the application, for clusters with gates that decide about access:
+
+```crystal
+ada = client.with_identity({"user" => 17})
+ada.get("orders.1") # raises ClientError with the code DENIED if that isn't for them
+```
+
+The identity can be anything that CBOR has, and only the gates know what it means. A request without one is from the application
+itself, so `with_identity(nil)` raises.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

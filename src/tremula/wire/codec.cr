@@ -22,42 +22,73 @@ module Tremula
     struct Request
       # On whose behalf a request is made. Between nodes, it is passed on as an option that they don't
       # accept from anybody else.
-      record Caller, name : String? = nil, kind : Kind = Kind::Client do
+      #
+      # Without an identity, somebody is the application itself, which gates don't hold up. So one must never get
+      # lost: `User` and an identity only exist together, and a request that doesn't say who made it has the
+      # caller `UNKNOWN`, who may do nothing that gates have to do with.
+      #
+      # A reference, because requests are copied often. Never changes.
+      class Caller
         enum Kind : UInt8
-          # Somebody with the token `name`, or without any.
-          Client
+          # Nobody has said.
+          Unknown
+          # The application, which hasn't named a user.
+          Application
+          # Somebody who uses the application.
+          User
           # The cluster itself, for example to free memory.
           Internal
           # The cluster, which makes up for writes that were accepted before.
           Repair
-          # Somebody with the token `name` that has admin permission for everything.
-          Admin
         end
 
-        INTERNAL = new(kind: Kind::Internal)
-        REPAIR   = new(kind: Kind::Repair)
+        getter kind : Kind
+        # The name of the token that the client has authenticated with.
+        getter token : String?
+        # Who the application says that this is. Only it knows what that means.
+        getter identity : Value
+
+        protected def initialize(@kind : Kind, @token : String? = nil, @identity : Value = nil)
+          raise ArgumentError.new("Only users have an identity, and all of them do") unless @kind.user? == !@identity.nil?
+        end
+
+        UNKNOWN  = new(Kind::Unknown)
+        INTERNAL = new(Kind::Internal)
+        REPAIR   = new(Kind::Repair)
+        # Without a token.
+        private APPLICATION = new(Kind::Application)
+
         # The name of the option.
         OPTION = "caller"
 
-        delegate client?, internal?, repair?, admin?, to: @kind
-
-        # Whether somebody wants it, and not the cluster itself.
-        def outside? : Bool
-          client? || admin?
+        def self.application(token : String? = nil) : Caller
+          token ? new(Kind::Application, token) : APPLICATION
         end
 
+        # Raises if there is no identity, because that would be the application.
+        def self.user(identity : Value, token : String? = nil) : Caller
+          new(Kind::User, token, identity)
+        end
+
+        delegate unknown?, application?, user?, internal?, repair?, to: @kind
+
+        def_equals_and_hash @kind, @token, @identity
+
         def to_value : Value
-          [@name, @kind.value.to_i64] of Value
+          [@kind.value.to_i64, @token, @identity] of Value
         end
 
         def self.from_value(value : Value) : Caller
           parts = value.as?(Array(Value))
-          name, kind = parts[0], parts[1] if parts && parts.size == 2
+          kind, token, identity = parts[0], parts[1], parts[2] if parts && parts.size == 3
           kind = kind.as?(Int64).try { |number| Kind.from_value?(number) }
-          raise DecodeError.new("Invalid caller") unless kind && name.is_a?(String?)
-          new(name, kind)
+          raise DecodeError.new("Invalid caller") unless kind && token.is_a?(String?) && kind.user? == !identity.nil?
+          new(kind, token, identity)
         end
       end
+
+      # The option by which an application says on whose behalf it does something.
+      IDENTITY = "identity"
 
       getter op : String
       getter path : String?
@@ -66,8 +97,13 @@ module Tremula
       getter plan_bytes : Bytes?
       getter resolved_segments : Array(Pathological::PathSegment)?
       getter raw_payload : Bytes?
+
       # Not part of what is sent, and has to be handed on when a request is replaced by another one.
-      getter caller = Caller.new
+      def caller : Caller
+        @caller || Caller::UNKNOWN
+      end
+
+      @caller : Caller? = nil
 
       def initialize(
         @op : String,
@@ -86,7 +122,18 @@ module Tremula
         copy
       end
 
-      protected setter caller
+      protected def caller=(@caller : Caller)
+      end
+
+      # The same on behalf of a user of the application. Raises if there is no identity: without one, the
+      # application could do everything.
+      def with_identity(identity : Value) : Request
+        raise ArgumentError.new("An identity can't be nil. Without one, a request is from the application itself") if identity.nil?
+        raise ArgumentError.new("The request has an identity already") if @opts.try(&.has_key?(IDENTITY))
+        opts = @opts.try(&.dup) || Hash(String, Value).new
+        opts[IDENTITY] = identity
+        Request.new(@op, @path, @value, opts, @plan_bytes, @resolved_segments).by(caller)
+      end
 
       def has_path? : Bool
         !@path.nil? || !@plan_bytes.nil?
