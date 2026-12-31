@@ -4,18 +4,48 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  lint:
+    name: Format, Lint & Docs
     runs-on: ubuntu-latest
+    container: crystallang/crystal:1.22.3
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: 1.22.3
-      - name: Install dependencies
-        run: shards install
       - name: Check formatting
         run: crystal tool format --check src/ spec/
+      - name: Install ameba
+        run: |
+          git clone --depth 1 --branch v1.7.1 https://github.com/crystal-ameba/ameba /tmp/ameba
+          cd /tmp/ameba && shards build --production
+      - name: Run ameba
+        run: /tmp/ameba/bin/ameba
+      - name: Install dependencies
+        run: shards install --frozen
+      - name: Check docs generation
+        run: crystal docs -o /tmp/docs-check && rm -rf /tmp/docs-check
+
+  spec:
+    name: Specs (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: crystallang/crystal:1.22.3
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: shards install --frozen
       - name: Run specs
-        run: crystal spec -Dexecution_context
+        run: crystal spec -Dexecution_context --error-trace

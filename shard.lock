@@ -1,15 +1,14 @@
-# NOTICE: This lockfile contains some overrides from shard.override.yml
 version: 2.0
 shards:
-  concurrent-tls: # Overridden
-    path: ../../concurrent-tls
+  concurrent-tls:
+    git: https://github.com/qard/concurrent-tls.git
     version: 1.0.0
 
-  crystable: # Overridden
-    path: ../../crystable
+  crystable:
+    git: https://github.com/qard/crystable.git
     version: 1.0.0
 
-  pathological: # Overridden
-    path: ../../pathological
+  pathological:
+    git: https://github.com/qard/pathological.git
     version: 1.0.0
 
