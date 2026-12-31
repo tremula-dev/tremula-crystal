@@ -1,11 +1,11 @@
 # Tremula Crystal Client
 
-Official Crystal client and shared protocol/routing core for [Tremula](https://tremula.dev) (`tremula-server`).
+Official Crystal client and shared protocol/routing core for [Tremula](https://tremula-dev.github.io) (`tremula-dev/tremula`).
 
 Provides:
 - `Tremula::Client` — multiplexed binary CBOR client with pipelining, live push subscriptions (`watch`, `stream_follow`, `live_query`), prepared path handles (`"PH"`), and Binary Path IR (`"PI"`).
 - `Tremula::ClusterClient` — topology-aware, 1-hop cluster client with automatic slot routing, idempotent write retries (`write_id`), read-your-writes stickiness, and failover recovery.
-- Shared core primitives (`Tremula::Value`, `Tremula::Wire`, `Tremula::ShardRouter`, `Tremula::Commands::Schema`, `Tremula::DottedPath`) also depended on by `tremula-server`.
+- Shared core primitives (`Tremula::Value`, `Tremula::Wire`, `Tremula::ShardRouter`, `Tremula::Commands::Schema`, `Tremula::DottedPath`) also depended on by the `tremula` server.
 
 ## Installation
 
@@ -14,7 +14,7 @@ Add `tremula` to your `shard.yml`:
 ```yaml
 dependencies:
   tremula:
-    github: tremula-dev/tremula
+    github: tremula-dev/tremula-crystal
 ```
 
 Then run `shards install`.
