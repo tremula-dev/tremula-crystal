@@ -147,7 +147,7 @@ module Tremula
           break if candidates.empty?
         end
       end
-      raise error || Error.new("Unable to reach any cluster node")
+      raise(error || Error.new("Unable to reach any cluster node"))
     end
 
     private def ask_for_topology(node : Cluster::NodeInfo, replies : Channel(Value | Exception)) : Nil

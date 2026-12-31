@@ -105,10 +105,10 @@ module Tremula
     # Zero-allocation routing for stack-allocated DottedPath or EncodedPath (KEY_ONLY binary IR).
     # Returns `{slot, target_depth}` or nil when the path must scatter.
     def route_dotted(dp : DottedPath | Pathological::EncodedPath) : {Int32, Int32}?
-      return nil if dp.size == 0
+      return if dp.size == 0
 
       target_depth = depth_for_dotted(dp)
-      return nil if dp.size < target_depth
+      return if dp.size < target_depth
 
       # FNV-1a 64-bit hash directly over segment bytes separated by '\0' (zero allocations)
       hash = 14695981039346656037_u64
@@ -169,8 +169,6 @@ module Tremula
                         end
                       end
                     end
-                  else
-                    nil
                   end
       RouteResult.new(slot: slot, owner_key: owner_key)
     end

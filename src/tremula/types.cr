@@ -7,8 +7,7 @@ module Tremula
                 Time |
                 Array(Value) |
                 Hash(String, Value) |
-                Set(Value) |
-                Nil
+                Set(Value)?
 
   module ValueHelpers
     # Recursively converts plain Crystal literals (`Hash`, `Array`, `Set`, `Int32`,
@@ -46,8 +45,6 @@ module Tremula
         value
       when String
         value.to_i64?
-      else
-        nil
       end
     end
 
@@ -59,27 +56,15 @@ module Tremula
         value.to_f64
       when String
         value.to_f64?
-      else
-        nil
       end
     end
 
     def self.as_bool(value : Value) : Bool?
-      case value
-      when Bool
-        value
-      else
-        nil
-      end
+      value if value.is_a?(Bool)
     end
 
     def self.as_string(value : Value) : String?
-      case value
-      when String
-        value
-      else
-        nil
-      end
+      value if value.is_a?(String)
     end
 
     # About how much memory a value takes, including its place in a collection.

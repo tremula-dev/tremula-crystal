@@ -20,6 +20,9 @@ Style/NegatedConditionsInUnless:
 Performance/AnyInsteadOfEmpty:
   Excluded:
     - src/tremula/commands/schema.cr
+Performance/AnyInsteadOfPresent:
+  Excluded:
+    - src/tremula/commands/schema.cr
 # Spec helper modules don't hold specs themselves.
 Lint/SpecFilename:
   Excluded:

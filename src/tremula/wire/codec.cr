@@ -410,8 +410,6 @@ module Tremula
               when MAJOR_NEGINT
                 u = r.value.read_arg(v_info)
                 u <= Int64::MAX.to_u64 ? (-1_i64 - u.to_i64) : nil
-              else
-                nil
               end
               unless int_val
                 matched = false
