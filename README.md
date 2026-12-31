@@ -100,6 +100,15 @@ ada.get("orders.1") # raises ClientError with the code DENIED if that isn't for 
 The identity can be anything that CBOR has, and only the gates know what it means. A request without one is from the application
 itself, so `with_identity(nil)` raises.
 
+Attaching such a gate, or another component, to objects on all nodes, while they are in use:
+
+```crystal
+order = client.plugin_put(File.read("order.wasm").to_slice)
+client.plugin_attach("orders.*", "order", order, report: true) # only counts what it would refuse
+client.plugin_attach("orders.*", "order", report: false)       # raises if it would refuse what is there already
+client.plugin_roll_back("orders.*", "order")
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
