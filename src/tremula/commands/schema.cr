@@ -209,7 +209,20 @@ module Tremula
       define "cluster.upgrade", path: :forbidden
 
       # Asks gates about what is there already. Nodes use `slot` and `after` among each other.
-      define "gate.check", path: :optional, opts: {"examples" => Kind::Int, "slot" => Kind::Int, "after" => Kind::Text}
+      # The others are for changes of the plugins: which of them, and only what has changed since.
+      define "gate.check", path: :optional, opts: {
+        "examples" => Kind::Int, "slot" => Kind::Int, "after" => Kind::Text, "plugins" => Kind::Array, "term" => Kind::Int, "since" => Kind::Int,
+      }
+
+      # What is attached to objects
+      define "plugin.put", path: :forbidden, value: :any
+      define "plugin.attach", path: :forbidden, opts: {
+        "pattern" => Kind::Text, "name" => Kind::Text, "component" => Kind::Text, "settings" => Kind::Text, "mode" => Kind::Text,
+        "instructions" => Kind::Int, "isolated" => Kind::Bool, "former" => Kind::Bool, "force" => Kind::Bool,
+      }, required: ["pattern", "name"]
+      define "plugin.detach", path: :forbidden, opts: {"pattern" => Kind::Text, "name" => Kind::Text}, required: ["pattern", "name"]
+      define "plugin.list", path: :forbidden
+      define "plugin.prune", path: :forbidden
 
       # Between cluster nodes
       define "cluster.scatter", path: :forbidden, value: :array, opts: {

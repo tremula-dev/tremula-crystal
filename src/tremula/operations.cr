@@ -669,6 +669,51 @@ module Tremula
       call("gate.check", path: path, opts: Hash(String, Value){"examples" => examples.to_i64}).as(Hash(String, Value))
     end
 
+    # --- Plugins ---
+
+    # Uploads a component or its settings. Returns the hash that `plugin_attach` needs.
+    def plugin_put(bytes : Bytes) : String
+      call("plugin.put", value: bytes).as(Hash(String, Value))["digest"].as(String)
+    end
+
+    # Attaches a component to the objects at `pattern`, or replaces the one with the same pattern and name. `component`
+    # and `settings` are hashes from `plugin_put`. Without `component`, everything that isn't given stays as it is.
+    #
+    # Returns once all nodes use it. If it validates changes, everything that is there already is checked first. If any
+    # of that is refused, this raises `ClientError` with the code `INVALIDDATA` and changes nothing, unless `force` is
+    # true. See `guides/GATES.md` of the server for what the result has.
+    def plugin_attach(pattern : String, name : String, component : String? = nil, settings : String? = nil, report : Bool? = nil, instructions : Int64? = nil, isolated : Bool? = nil, force : Bool = false) : Hash(String, Value)
+      opts = Hash(String, Value){"pattern" => pattern, "name" => name}
+      opts["component"] = component if component
+      opts["settings"] = settings if settings
+      opts["mode"] = report ? "report" : "enforce" unless report.nil?
+      opts["instructions"] = instructions if instructions
+      opts["isolated"] = isolated unless isolated.nil?
+      opts["force"] = true if force
+      call("plugin.attach", opts: opts).as(Hash(String, Value))
+    end
+
+    # Goes back to the version of a plugin that was there before.
+    def plugin_roll_back(pattern : String, name : String, force : Bool = false) : Hash(String, Value)
+      opts = Hash(String, Value){"pattern" => pattern, "name" => name, "former" => true}
+      opts["force"] = true if force
+      call("plugin.attach", opts: opts).as(Hash(String, Value))
+    end
+
+    def plugin_detach(pattern : String, name : String) : Hash(String, Value)
+      call("plugin.detach", opts: Hash(String, Value){"pattern" => pattern, "name" => name}).as(Hash(String, Value))
+    end
+
+    # What is attached, and which nodes can use it.
+    def plugin_list : Hash(String, Value)
+      call("plugin.list").as(Hash(String, Value))
+    end
+
+    # Deletes components and settings that aren't attached, and weren't until the last change. Returns their hashes.
+    def plugin_prune : Array(String)
+      call("plugin.prune").as(Hash(String, Value))["deleted"].as(Array(Value)).map(&.as(String))
+    end
+
     # --- Cluster Admin ---
 
     def cluster_topology : Hash(String, Value)
