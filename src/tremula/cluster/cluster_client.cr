@@ -3,6 +3,8 @@ require "../client"
 require "../dotted_path"
 require "../shard_router"
 require "../commands/schema"
+require "../object_mapping"
+require "../operations"
 require "./clock"
 require "./node_info"
 require "./write_id"
@@ -16,6 +18,8 @@ module Tremula
   # Writes go on until they are done, and are never applied twice. If a reply takes long, the
   # client asks other nodes whether the one it is waiting for has been replaced.
   class ClusterClient
+    include Operations
+
     # For this long after a write, reads of the same slot go to its primary, because a
     # replica may answer with data that is almost this old.
     READ_YOUR_WRITES_MS = 1500
@@ -530,157 +534,9 @@ module Tremula
       end
     end
 
-    def get(path : String, consistency : String? = nil) : Value
-      call("get", path, opts: options(consistency))
-    end
-
-    def get_meta(path : String, consistency : String? = nil) : Hash(String, Value)?
-      call("get_meta", path, opts: options(consistency)).as?(Hash(String, Value))
-    end
-
-    def set(
-      path : String,
-      value,
-      ttl_ms : Int64? = nil,
-      ttl_s : Int64? = nil,
-      idle_ttl_ms : Int64? = nil,
-      expires_at : Time? = nil,
-      nx : Bool = false,
-      xx : Bool = false,
-      keep_ttl : Bool = false,
-      if_version : Int64? = nil,
-      consistency : String? = nil,
-    ) : Bool
-      opts = options(consistency) || Hash(String, Value).new
-      opts["ttl_ms"] = ttl_ms if ttl_ms
-      opts["ttl_ms"] = ttl_s * 1000 if ttl_s
-      opts["idle_ttl_ms"] = idle_ttl_ms if idle_ttl_ms
-      opts["expires_at"] = expires_at if expires_at
-      opts["nx"] = true if nx
-      opts["xx"] = true if xx
-      opts["keep_ttl"] = true if keep_ttl
-      opts["if_version"] = if_version if if_version
-      call("set", path, ValueHelpers.coerce(value), opts.empty? ? nil : opts).as(Bool)
-    end
-
-    def merge(path : String, value, ttl_ms : Int64? = nil, ttl_s : Int64? = nil, expires_at : Time? = nil, consistency : String? = nil) : Bool
-      opts = options(consistency) || Hash(String, Value).new
-      opts["ttl_ms"] = ttl_ms if ttl_ms
-      opts["ttl_ms"] = ttl_s * 1000 if ttl_s
-      opts["expires_at"] = expires_at if expires_at
-      call("merge", path, ValueHelpers.coerce(value), opts.empty? ? nil : opts).as(Bool)
-    end
-
-    def incr(path : String, delta : Int64 = 1_i64, consistency : String? = nil) : Int64
-      call("incr", path, delta == 1 ? nil : delta, options(consistency)).as(Int64)
-    end
-
-    def decr(path : String, delta : Int64 = 1_i64, consistency : String? = nil) : Int64
-      call("decr", path, delta == 1 ? nil : delta, options(consistency)).as(Int64)
-    end
-
-    def del(path : String, consistency : String? = nil) : Int64
-      call("del", path, opts: options(consistency)).as(Int64)
-    end
-
-    def exists?(path : String, consistency : String? = nil) : Bool
-      call("exists", path, opts: options(consistency)).as(Bool)
-    end
-
-    def type(path : String, consistency : String? = nil) : String
-      call("type", path, opts: options(consistency)).as(String)
-    end
-
-    def children(path : String = ".", consistency : String? = nil) : Array(String)
-      call("children", path, opts: options(consistency)).as(Array(Value)).map(&.as(String))
-    end
-
-    def expire(path : String, ttl_ms : Int64? = nil, ttl_s : Int64? = nil, idle_ttl_ms : Int64? = nil, expires_at : Time? = nil, consistency : String? = nil) : Bool
-      opts = options(consistency) || Hash(String, Value).new
-      opts["ttl_ms"] = ttl_ms if ttl_ms
-      opts["ttl_ms"] = ttl_s * 1000 if ttl_s
-      opts["idle_ttl_ms"] = idle_ttl_ms if idle_ttl_ms
-      opts["expires_at"] = expires_at if expires_at
-      call("expire", path, opts: opts.empty? ? nil : opts).as(Bool)
-    end
-
-    def pttl(path : String, consistency : String? = nil) : Int64
-      call("pttl", path, opts: options(consistency)).as(Int64)
-    end
-
-    def batch(ops : Array(Wire::Request), guards : Array = Array(Hash(String, Value)).new, path : String? = nil, consistency : String? = nil) : Hash(String, Value)
-      opts = options(consistency)
-      unless guards.empty?
-        (opts ||= Hash(String, Value).new)["guards"] = ValueHelpers.coerce(guards)
-      end
-      call("batch", path, ops.map(&.to_value.as(Value)), opts).as(Hash(String, Value))
-    end
-
-    def lease_acquire(path : String, ttl_ms : Int64, owner : String, consistency : String? = nil) : Hash(String, Value)
-      opts = options(consistency) || Hash(String, Value).new
-      opts["ttl_ms"] = ttl_ms
-      call("lease.acquire", path, owner, opts).as(Hash(String, Value))
-    end
-
-    def lease_renew(path : String, fence : Int64, ttl_ms : Int64, consistency : String? = nil) : Hash(String, Value)
-      opts = options(consistency) || Hash(String, Value).new
-      opts["ttl_ms"] = ttl_ms
-      call("lease.renew", path, fence, opts).as(Hash(String, Value))
-    end
-
-    def lease_release(path : String, fence : Int64, consistency : String? = nil) : Bool
-      call("lease.release", path, fence, options(consistency)).as(Bool)
-    end
-
-    def stream_add(path : String, payload, max_len : Int64? = nil, max_age_ms : Int64? = nil, id : String? = nil, consistency : String? = nil) : String
-      opts = options(consistency) || Hash(String, Value).new
-      opts["max_len"] = max_len if max_len
-      opts["max_age_ms"] = max_age_ms if max_age_ms
-      opts["id"] = id if id
-      call("stream.add", path, ValueHelpers.coerce(payload), opts.empty? ? nil : opts).as(String)
-    end
-
-    def stream_range(path : String, start : String = "-", stop : String = "+", count : Int64? = nil, consistency : String? = nil) : Array(Value)
-      opts = options(consistency) || Hash(String, Value).new
-      opts["start"] = start
-      opts["end"] = stop
-      opts["count"] = count if count
-      call("stream.range", path, opts: opts).as(Array(Value))
-    end
-
-    def zset_add(path : String, member, score : Float64 | Int, consistency : String? = nil) : Int64
-      call("zset.add", path, [([ValueHelpers.coerce(member), score.to_f64] of Value).as(Value)] of Value, options(consistency)).as(Int64)
-    end
-
-    def zset_range(path : String, start : Int64 = 0_i64, stop : Int64 = -1_i64, reverse : Bool = false, consistency : String? = nil) : Array(Value)
-      opts = options(consistency) || Hash(String, Value).new
-      opts["start"] = start
-      opts["stop"] = stop
-      opts["reverse"] = reverse
-      call("zset.range", path, opts: opts).as(Array(Value))
-    end
-
-    def index_create(name : String, prefix : String, field : String) : Hash(String, Value)
-      call("index.create", prefix, opts: Hash(String, Value){"name" => name, "field" => field}).as(Hash(String, Value))
-    end
-
-    def index_drop(name : String) : Bool
-      call("index.drop", value: name).as(Bool)
-    end
-
-    def index_query(name : String, value, include_values : Bool = false) : Value
-      opts = Hash(String, Value){"name" => name}
-      opts["include_values"] = true if include_values
-      call("index.query", value: ValueHelpers.coerce(value), opts: opts)
-    end
-
     def close : Nil
       @closed.set(true, :release)
       @peers.close_all
-    end
-
-    private def options(consistency : String?) : Hash(String, Value)?
-      Hash(String, Value){"consistency" => consistency} if consistency
     end
 
     private def slot_of(request : Wire::Request, router : ShardRouter) : Int32?

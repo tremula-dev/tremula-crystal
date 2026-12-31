@@ -34,9 +34,13 @@ module Tremula
         value.each { |item| set << coerce(item) }
         set
       else
-        raise ArgumentError.new("Unsupported Tremula value type: #{value.class}")
+        coerce_fallback(value)
       end
       result
+    end
+
+    private def self.coerce_fallback(value) : Value
+      raise ArgumentError.new("Unsupported Tremula value type: #{value.class}")
     end
 
     def self.as_int64(value : Value) : Int64?

@@ -51,6 +51,45 @@ cluster.get("sessions.s42.views") # => 1
 cluster.close
 ```
 
+### Typed Object Mapping (`Crystable::Codable`)
+
+Include `Crystable::Codable` in any struct or class to store and load typed models directly on both `Client` and `ClusterClient` while still performing surgical nested mutations in Tremula:
+
+```crystal
+require "tremula"
+
+struct User
+  include Crystable::Codable
+
+  @[Crystable::Field(name: "user_id")]
+  property id : Int64
+  property name : String
+
+  def initialize(@id : Int64, @name : String)
+  end
+end
+
+struct Session
+  include Crystable::Codable
+
+  property user : User
+  property views : Int64
+  property created_at : Time
+
+  def initialize(@user : User, @views : Int64, @created_at : Time)
+  end
+end
+
+client = Tremula::Client.new("127.0.0.1", 7420)
+client.set("sessions.s1", Session.new(User.new(42_i64, "Ada"), 0_i64, Time.utc))
+client.incr("sessions.s1.views") # => 1
+
+session = client.get("sessions.s1", as: Session) # => Session? (nil if missing)
+session = client.get!("sessions.s1", as: Session) # raises Tremula::Error if missing
+session.views # => 1
+client.close
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
