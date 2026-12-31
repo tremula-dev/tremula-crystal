@@ -436,8 +436,8 @@ module Tremula
 
     def zset_range_by_score(
       path : String,
-      min : Float64 | Int | Nil = nil,
-      max : Float64 | Int | Nil = nil,
+      min : (Float64 | Int)? = nil,
+      max : (Float64 | Int)? = nil,
       limit : Int64? = nil,
       reverse : Bool = false,
       consistency : String? = nil,

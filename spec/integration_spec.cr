@@ -82,16 +82,14 @@ private def with_live_server(extra_args : Array(String) = [] of String, &)
   deadline = Time.instant + 10.seconds
   client : Tremula::Client? = nil
   loop do
-    begin
-      c = Tremula::Client.new("127.0.0.1", port, connect_timeout: 500.milliseconds)
-      c.ping
-      client = c
-      break
-    rescue
-      raise "tremula server exited prematurely" if proc.terminated?
-      raise "Timed out waiting for tremula server on port #{port}" if Time.instant >= deadline
-      sleep 25.milliseconds
-    end
+    c = Tremula::Client.new("127.0.0.1", port, connect_timeout: 500.milliseconds)
+    c.ping
+    client = c
+    break
+  rescue
+    raise "tremula server exited prematurely" if proc.terminated?
+    raise "Timed out waiting for tremula server on port #{port}" if Time.instant >= deadline
+    sleep 25.milliseconds
   end
 
   begin
@@ -191,7 +189,7 @@ describe "Live Tremula integration" do
       # Sharding
       client.shard_set_depth("tenants", 2).should be_true
       client.shard_rules["tenants"].should eq 2_i64
-      client.shard_route("tenants.t1.data")["single_shard"].should eq true
+      client.shard_route("tenants.t1.data")["single_shard"].should be_true
       client.shard_stats.should_not be_empty
       client.shard_del_depth("tenants").should be_true
 
