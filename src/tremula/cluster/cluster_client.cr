@@ -5,6 +5,7 @@ require "../shard_router"
 require "../commands/schema"
 require "../object_mapping"
 require "../operations"
+require "../identified_client"
 require "./clock"
 require "./node_info"
 require "./write_id"
@@ -115,6 +116,11 @@ module Tremula
 
     def self.new(host : String, port : Int32)
       new([{host, port}])
+    end
+
+    # See `Client#with_identity`.
+    def with_identity(identity) : IdentifiedClusterClient
+      IdentifiedClusterClient.new(self, ValueHelpers.coerce(identity))
     end
 
     def epoch : Int64

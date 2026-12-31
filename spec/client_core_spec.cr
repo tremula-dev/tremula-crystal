@@ -1,5 +1,7 @@
 require "./spec_helper"
 
+private alias Caller = Tremula::Wire::Request::Caller
+
 describe "Tremula client & shared core shard" do
   describe Tremula::ValueHelpers do
     it "coerces nested Crystal literals into Tremula::Value" do
@@ -41,6 +43,64 @@ describe "Tremula client & shared core shard" do
     end
   end
 
+  describe Tremula::Wire::Request::Caller do
+    it "never loses an identity" do
+      expect_raises(ArgumentError) { Caller.user(nil, "web") }
+      callers = [Caller.user({"id" => 1_i64} of String => Tremula::Value, "web"), Caller.user(false), Caller.application("web"), Caller.application, Caller::INTERNAL, Caller::REPAIR, Caller::UNKNOWN]
+      callers.each { |one| Caller.from_value(one.to_value).should eq one }
+      [
+        [Caller::Kind::User.value.to_i64, "web", nil], [Caller::Kind::Application.value.to_i64, "web", 1_i64], [Caller::Kind::User.value.to_i64, "web"],
+        [Caller::Kind::Application.value.to_i64, 1_i64, nil], [9_i64, nil, nil], [] of Tremula::Value, nil,
+      ].each do |wrong|
+        expect_raises(Tremula::ClientError, "Invalid caller") { Caller.from_value(Tremula::ValueHelpers.coerce(wrong)) }
+      end
+      Tremula::Wire::Request.new("get", "a").caller.unknown?.should be_true
+    end
+  end
+
+  describe Tremula::IdentifiedClient do
+    it "adds the identity to everything" do
+      here, there = UNIXSocket.pair
+      client = Tremula::Client.new(here)
+      expect_raises(ArgumentError, "identity can't be nil") { client.with_identity(nil) }
+      seen = Channel(Tremula::Wire::Request).new(100)
+      spawn do
+        reader = Tremula::Wire::BufferedFrameReader.new(there)
+        while frame = reader.read_frame
+          request = Tremula::Wire::Codec.decode_request(frame.payload)
+          seen.send(request)
+          there.write(Tremula::Wire::Frame.build(IO::Memory.new, Tremula::Wire::FrameType::Response, frame.id) { |io| Tremula::Wire::Codec.encode_value(true, io) }) unless frame.id == 0
+        end
+      rescue IO::Error
+      end
+
+      ada = client.with_identity({"user" => 17})
+      ada.set("a", 1, ttl_ms: 5_i64)
+      ada.call("get", Pathological::Plan.compile("a.$0"), params: ["b"])
+      ada.pipeline([Tremula::Wire::Request.new("exists", "a"), Tremula::Wire::Request.new("exists", "b")])
+      ada.send_no_reply("incr", "a")
+      ada.watch("a")
+      ada.live_query("a")
+      ada.stream_follow("a")
+      ada.call_method("a.b") rescue nil
+      9.times do
+        request = seen.receive
+        request.opts.not_nil!["identity"].should eq({"user" => 17_i64})
+        request.opts.not_nil!["ttl_ms"]?.should eq(request.op == "set" ? 5_i64 : nil)
+      end
+      ada.batch([Tremula::Wire::Request.new("get", "a")]) rescue nil
+      batch = seen.receive
+      batch.opts.not_nil!["identity"].should eq({"user" => 17_i64})
+      batch.value.should eq [["get", "a"]]
+
+      # Only this view has it.
+      client.exists?("a")
+      seen.receive.opts.should be_nil
+      expect_raises(ArgumentError, "has an identity already") { ada.call("get", "a", opts: Hash(String, Tremula::Value){"identity" => 1_i64}) }
+      client.close
+    end
+  end
+
   describe Tremula::ShardRouter do
     it "routes dotted paths and parsed paths consistently" do
       router = Tremula::ShardRouter.new(64, default_depth: 1, depth_rules: {"sessions" => 2})
@@ -54,6 +114,11 @@ describe "Tremula client & shared core shard" do
   end
 
   describe Tremula::Commands::Schema do
+    it "takes an identity only for a batch as a whole" do
+      operation = Tremula::ValueHelpers.coerce([["get", "a", nil, {"identity" => 1}]])
+      expect_raises(Tremula::ClientError, "applies to a batch as a whole") { Tremula::Commands::Schema.validate!(Tremula::Wire::Request.new("batch", value: operation)) }
+    end
+
     it "classifies reads vs writes and validates requests" do
       Tremula::Commands::Schema.writes?(Tremula::Wire::Request.new("set", "a", 1_i64)).should be_true
       Tremula::Commands::Schema.writes?(Tremula::Wire::Request.new("get", "a")).should be_false
