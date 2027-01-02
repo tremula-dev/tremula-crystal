@@ -24,9 +24,9 @@ module Tremula
     getter ack : Value
     getter events : Channel(Value)
     getter? lagged : Bool = false
-    # Whether the server was asked to end it and hasn't answered yet. Until then, its id is taken.
-    #
     # :nodoc:
+    #
+    # Whether the server was asked to end it and hasn't answered yet. Until then, its id is taken.
     property? leaving : Bool = false
 
     def initialize(@id : UInt16, @path : String, @events : Channel(Value))
@@ -59,10 +59,10 @@ module Tremula
     def acknowledge(@ack : Value) : Nil
     end
 
+    # :nodoc:
+    #
     # Queues an event without blocking, because the connection's only reader calls
     # this. Returns false if the buffer was full, which ends the subscription.
-    #
-    # :nodoc:
     def deliver(event : Value) : Bool
       select
       when @events.send(event)
@@ -260,11 +260,11 @@ module Tremula
       results
     end
 
+    # :nodoc:
+    #
     # Like `pipeline`, but returns the errors in the places of the results. One that isn't a `ClientError` means that
     # there was no reply: a `NotSentError` if the request can't have had any effect, and otherwise an `IO::Error`.
     # Only raises if a request can't be encoded.
-    #
-    # :nodoc:
     def pipeline_outcomes(requests : Array(Wire::Request)) : Array(Value | Exception)
       outcomes = Array(Value | Exception).new(requests.size)
       offset = 0
